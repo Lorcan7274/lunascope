@@ -1171,7 +1171,7 @@ class SoapPopsMixin:
         fut.add_done_callback(_done)
 
     def _derive_soap(self, p, soap_ch, soap_pc):
-        cmd_str = 'EPOCH align & SOAP sig=' + soap_ch + ' epoch pc=' + str(soap_pc)
+        cmd_str = 'EPOCH align verbose & SOAP sig=' + soap_ch + ' epoch pc=' + str(soap_pc)
         p.eval_lunascope(cmd_str)
 
         df_ch = p.table('SOAP', 'CH')
@@ -1184,8 +1184,11 @@ class SoapPopsMixin:
                 pass
 
         df_epoch = p.table('SOAP', 'CH_E')
-        cols = ['PRIOR', 'PRED', 'PP_N1', 'PP_N2', 'PP_N3', 'PP_R', 'PP_W', 'DISC']
-        df_epoch = df_epoch[[c for c in cols if c in df_epoch.columns]].copy()
+        cols = ['E', 'PRIOR', 'PRED', 'PP_N1', 'PP_N2', 'PP_N3', 'PP_R', 'PP_W', 'DISC']
+        epochs = p.table('EPOCH', 'E')
+        df_epoch = epochs[['E', 'START', 'STOP']].merge(
+            df_epoch[[c for c in cols if c in df_epoch.columns]], on='E'
+        )
         return df_ch, df_epoch
 
     @Slot()
@@ -1197,7 +1200,8 @@ class SoapPopsMixin:
             self.ui.txt_soap_k3.setText(f"K3 = {k3:.2f}")
 
             from .plts import hypno_density
-            hypno_density(df_epoch, ax=self.soapcanvas.ax)
+            hypno_density(df_epoch, ax=self.soapcanvas.ax,
+                          intervals=df_epoch[['START', 'STOP']], total_seconds=self.ns)
             self.soapcanvas.draw_idle()
         finally:
             self.unlock_ui()
@@ -1395,7 +1399,10 @@ class SoapPopsMixin:
             # structure, so it must precede EPOCH align (which RUN-POPS itself
             # never performs internally).
             cmd_str += ' & RECORD-SIZE dur=5 continue'
-        cmd_str += ' & EPOCH align & RUN-POPS sig=' + pops_chs
+        cmd_str += ' & EPOCH align'
+        if mode != "hypno":
+            cmd_str += ' verbose'
+        cmd_str += ' & RUN-POPS sig=' + pops_chs
         cmd_str += ' path=${_pops_path}'
         cmd_str += ' lib=${_pops_model}'
         cmd_str += opts
@@ -1405,10 +1412,20 @@ class SoapPopsMixin:
         df = p.table('RUN_POPS', 'E')
         pp_cols = ['PP_N1', 'PP_N2', 'PP_N3', 'PP_R', 'PP_W']
         if has_staging:
-            cols = ['E', 'START', 'PRIOR', 'PRED', *pp_cols]
+            cols = ['E', 'PRIOR', 'PRED', *pp_cols]
         else:
-            cols = ['E', 'START', 'PRED', *pp_cols]
+            cols = ['E', 'PRED', *pp_cols]
         df = df[[c for c in cols if c in df.columns]].copy()
+        if not df.empty:
+            if mode == "hypno":
+                # The 5s table uses a one-based index into the elapsed-time grid.
+                df['START'] = (df['E'] - 1) * 5.0
+                df['STOP'] = df['START'] + 5.0
+            else:
+                # RUN-POPS 30s numbers the current epochs, even when Luna
+                # retains the original epoch IDs after RE.
+                epochs = p.table('EPOCH', 'E')
+                df = epochs[['E1', 'START', 'STOP']].rename(columns={'E1': 'E'}).merge(df, on='E')
 
         tbls = p.strata()
         return df, bool(has_staging), tbls
@@ -1493,9 +1510,13 @@ class SoapPopsMixin:
             from .plts import hypno_density, hypno
 
             # either draw hypnodensity or hypnogram
+            df = self.pops_df
             if self.ui.radio_pops_hypnodens.isChecked():
-                hypno_density( self.pops_df , ax=self.popscanvas.ax)
+                hypno_density(df, ax=self.popscanvas.ax, intervals=df[['START', 'STOP']],
+                              total_seconds=self.ns)
             else:
-                hypno( self.pops_df.PRED , ax=self.popscanvas.ax)
+                df = df.dropna(subset=['PRED'])
+                hypno(df.PRED, ax=self.popscanvas.ax, intervals=df[['START', 'STOP']],
+                      total_seconds=self.ns)
 
             self.popscanvas.draw_idle()        

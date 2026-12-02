@@ -61,13 +61,18 @@ def _cmap_with_bad(cmap, bad_color):
     return cm
 
 @staticmethod
-def hypno(ss, e=None, ax=None, *, title=None, xsize=20, ysize=2, clear=True):
-    """Plot a hypnogram into an existing Axes if provided."""
+def hypno(ss, e=None, ax=None, *, title=None, xsize=20, ysize=2, clear=True,
+          intervals=None, total_seconds=None):
+    """Plot stage calls, using elapsed seconds when epoch intervals are supplied."""
     from matplotlib import colors as mcolors
     ssn = np.array(lp.stgn(ss), dtype=float)
-    if e is None:
-        e = np.arange(len(ssn), dtype=float)
-    e = e / 120.0
+    if intervals is None:
+        starts = np.arange(len(ssn), dtype=float) if e is None else np.asarray(e, dtype=float)
+        starts = starts / 120.0
+        ep_dur = starts[1] - starts[0] if len(starts) > 1 else 1.0 / 120.0
+        stops = starts + ep_dur
+    else:
+        starts, stops = np.asarray(intervals, dtype=float).T
 
     if ax is None:
         fig, ax = plt.subplots(figsize=(xsize, ysize))
@@ -90,35 +95,35 @@ def hypno(ss, e=None, ax=None, *, title=None, xsize=20, ysize=2, clear=True):
     for y in [-3, -2, -1, 0, 1]:
         ax.axhline(y, color=guide_col, linewidth=0.5, zorder=1)
 
-    n = len(e)
-    ep_dur = float(e[1] - e[0]) if n > 1 else 1.0 / 120.0
+    n = len(starts)
     colors = lp.stgcol(ss)
 
     # Backline: wide neutral step so dark stages (e.g. N3) stay visible
     for i in range(n):
         y = ssn[i]
         if np.isfinite(y):
-            ax.plot([e[i], e[i] + ep_dur], [y, y],
+            ax.plot([starts[i], stops[i]], [y, y],
                     color=back_col, linewidth=9.0, solid_capstyle='butt', zorder=2)
 
     # Coloured stage segments on top
     for i in range(n):
         y = ssn[i]
         if np.isfinite(y):
-            ax.plot([e[i], e[i] + ep_dur], [y, y],
+            ax.plot([starts[i], stops[i]], [y, y],
                     color=colors[i], linewidth=5.5, solid_capstyle='butt', zorder=3)
 
     # Vertical transitions between stages
-    for i in range(n - 1):
+    adjacent = np.isclose(stops[:-1], starts[1:], rtol=0, atol=1e-6)
+    for i in np.flatnonzero(adjacent):
         y0, y1 = ssn[i], ssn[i + 1]
         if np.isfinite(y0) and np.isfinite(y1) and y0 != y1:
-            ax.plot([e[i] + ep_dur, e[i] + ep_dur], [y0, y1],
+            ax.plot([stops[i], stops[i]], [y0, y1],
                     color=vtrans_col, linewidth=1.0, zorder=2)
 
     ax.set_ylabel('Sleep stage')
-    ax.set_xlabel('Time (hrs)')
+    ax.set_xlabel('Time (hrs)' if intervals is None else 'Time (s)')
     ax.set_ylim(-3.5, 2.5)
-    ax.set_xlim(0, float(np.nanmax(e)) + ep_dur)
+    ax.set_xlim(0, total_seconds or (float(np.nanmax(stops)) if n else 1))
     ax.set_yticks([-3, -2, -1, 0, 1, 2], labels=['N3','N2','N1','R','W','?'])
     if title:
         ax.set_title(title)
@@ -371,23 +376,34 @@ def plot_tf_heatmap(xi, yi, zi, title, ax, *, y_label="Frequency (Hz)",
 
 
 @staticmethod
-def hypno_density(probs, ax, *, colors=None):
-   ax.clear()
-   if len(probs) == 0: return
-   pp_cols = ["PP_N1", "PP_N2", "PP_N3", "PP_R", "PP_W"]
-   # The standard call keeps its historical five PP-channel order.  A caller
-   # passing colours has already supplied a grouped frame (e.g. NREM/REM/W).
-   res = probs.reindex(columns=pp_cols, fill_value=0.0).copy() if colors is None else probs.copy()
-   ne = len(res)
-   x = np.arange(1, ne+1, 1)
-   y = res.to_numpy(dtype=float)
-   xsize = 20
-   ysize=2.5
-   ax.set_xlabel('Epoch')
-   ax.set_ylabel('Prob(stage)')
-   if colors is None:
-       colors = lp.stgcol(['N1', 'N2', 'N3', 'R', 'W']) if len(res.columns) == 5 else None
-   ax.stackplot(x, y.T, colors=colors)
-   ax.set(xlim=(1, ne), xticks=[ 1 , ne ] , 
-          ylim=(0, 1), yticks=np.arange(0, 1))                                                                                             
-   return ax
+def hypno_density(probs, ax, *, colors=None, intervals=None, total_seconds=None):
+    ax.clear()
+    pp_cols = ["PP_N1", "PP_N2", "PP_N3", "PP_R", "PP_W"]
+    # A caller passing colours has already supplied a grouped frame (e.g. NREM/REM/W).
+    if colors is None:
+        probs = probs.reindex(columns=pp_cols, fill_value=0.0)
+        colors = lp.stgcol(['N1', 'N2', 'N3', 'R', 'W'])
+    y = probs.to_numpy(dtype=float)
+
+    if intervals is None:
+        ne = len(probs)
+        if ne == 0:
+            return
+        ax.stackplot(np.arange(1, ne + 1), y.T, colors=colors)
+        ax.set(xlabel='Epoch', xlim=(1, ne), xticks=[1, ne])
+    else:
+        starts, stops = np.asarray(intervals, dtype=float).T
+        valid = np.flatnonzero(np.isfinite(y).all(axis=1))
+        # Interpolate only between adjacent epochs with posteriors. Extend the
+        # first and last values in each run to the actual epoch boundaries.
+        adjacent = np.isclose(stops[valid[:-1]], starts[valid[1:]], rtol=0, atol=1e-6)
+        breaks = np.flatnonzero(~adjacent) + 1
+        for run in np.split(valid, breaks):
+            if run.size:
+                centers = (starts[run] + stops[run]) / 2
+                x = np.r_[starts[run[0]], centers, stops[run[-1]]]
+                ax.stackplot(x, y[np.r_[run[0], run, run[-1]]].T, colors=colors)
+        ax.set(xlabel='Time (s)', xlim=(0, total_seconds or (stops.max() if stops.size else 1)))
+
+    ax.set(ylabel='Prob(stage)', ylim=(0, 1), yticks=[0])
+    return ax

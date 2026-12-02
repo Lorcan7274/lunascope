@@ -94,11 +94,15 @@ class HypnoMixin:
             return
         
         # make hypnogram
-        ss = self.p.stages()
+        self.p.silent_proc('EPOCH table & STAGE')
+        epochs = self.p.table('EPOCH', 'E')
+        stages = self.p.table('STAGE', 'E')
+        ss = epochs[['E', 'START', 'STOP']].merge(stages[['E', 'STAGE']], on='E')
         if hasattr(self, "_profile_attach_mark"):
-            self._profile_attach_mark(f"_calc_hypnostats p.stages n={len(ss)}")
+            self._profile_attach_mark(f"_calc_hypnostats STAGE n={len(ss)}")
         from .plts import hypno
-        hypno(ss.STAGE, ax=self.hypnocanvas.ax)
+        hypno(ss.STAGE, ax=self.hypnocanvas.ax, intervals=ss[['START', 'STOP']],
+              total_seconds=self.ns)
         self.hypnocanvas.draw_idle()
         if hasattr(self, "_profile_attach_mark"):
             self._profile_attach_mark("_calc_hypnostats draw mpl hypno")
